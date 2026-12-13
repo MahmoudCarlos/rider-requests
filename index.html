@@ -65,6 +65,10 @@
     <label for="reason">السبب</label>
     <select id="reason" required disabled><option value="">اختر الإجراء أولاً</option></select>
 
+    <label for="photo">صورة (اختياري)</label>
+    <input id="photo" type="file" accept="image/*">
+    <div class="meta" id="photoInfo"></div>
+
     <button id="send" type="submit">إرسال الطلب</button>
     <div id="msg" role="status"></div>
   </form>
@@ -166,20 +170,69 @@ $("action").addEventListener("change", () => {
   if (list.length === 1) sel.value = list[0].value;
 });
 
+// ---- photo: shrink to a small JPEG in the browser (max 1280px) before upload
+async function shrink(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); }
+  catch {
+    bmp = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(file); });
+  }
+  const w = bmp.width || bmp.naturalWidth, h = bmp.height || bmp.naturalHeight;
+  const s = Math.min(1, 1280 / Math.max(w, h));
+  const c = document.createElement("canvas");
+  c.width = Math.round(w * s); c.height = Math.round(h * s);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, "image/jpeg", 0.8));
+}
+function randName() {
+  const a = "abcdefghijklmnopqrstuvwxyz0123456789";
+  return Array.from(crypto.getRandomValues(new Uint8Array(14))).map(b => a[b % a.length]).join("");
+}
+async function uploadPhoto(code, requestId, blob) {
+  const path = requestId + "/" + randName() + ".jpg";
+  const res = await fetch(CONFIG.SUPABASE_URL + "/storage/v1/object/evidence/" + path, {
+    method: "POST",
+    headers: { "apikey": CONFIG.SUPABASE_ANON_KEY, "Authorization": "Bearer " + CONFIG.SUPABASE_ANON_KEY,
+               "Content-Type": "image/jpeg", "x-upsert": "false" },
+    body: blob
+  });
+  if (!res.ok) throw new Error("upload " + res.status);
+  const out = await rpc("attach_photo", { p_code: code, p_request_id: requestId, p_path: path });
+  if (!out || !out.ok) throw new Error("attach failed");
+}
+$("photo").addEventListener("change", () => {
+  const f = $("photo").files[0];
+  $("photoInfo").textContent = f ? "تم اختيار صورة: " + f.name : "";
+});
+
 $("form").addEventListener("submit", async e => {
   e.preventDefault();
   const btn = $("send");
   btn.disabled = true; $("msg").className = "";
   try {
     const code = $("code").value.trim();
+    let blob = null, photoProblem = false;
+    const file = $("photo").files[0];
+    if (file) {
+      try { blob = await shrink(file); if (!blob || blob.size > 3 * 1024 * 1024) { blob = null; photoProblem = true; } }
+      catch { blob = null; photoProblem = true; }
+    }
     const out = await rpc("submit_request", {
       p_code: code, p_rider: $("rider").value.trim(),
-      p_action: $("action").value, p_reason: $("reason").value
+      p_action: $("action").value, p_reason: $("reason").value,
+      p_has_photo: !!blob
     });
     if (out && out.ok) {
       if (CONFIG.REMEMBER_CODE) store.set("ra_code", code);
-      showMsg("تم إرسال الطلب. يمكنك متابعته بالأسفل.", true);
-      $("rider").value = "";
+      if (blob) {
+        try { await uploadPhoto(code, out.id, blob); showMsg("تم إرسال الطلب والصورة. يمكنك متابعته بالأسفل.", true); }
+        catch { showMsg("تم إرسال الطلب لكن تعذر رفع الصورة.", false); }
+      } else if (photoProblem) {
+        showMsg("تم إرسال الطلب لكن تعذر تجهيز الصورة.", false);
+      } else {
+        showMsg("تم إرسال الطلب. يمكنك متابعته بالأسفل.", true);
+      }
+      $("rider").value = ""; $("photo").value = ""; $("photoInfo").textContent = "";
       refresh();
     } else {
       showMsg(ar(out && out.error) || "تعذر إرسال الطلب.", false);
