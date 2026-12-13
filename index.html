@@ -40,6 +40,9 @@
   .failed { background:var(--badbg); color:var(--bad); }
   .empty { color:var(--muted); text-align:center; padding:16px 0; }
   .small { font-size:13px; color:var(--muted); text-align:center; margin-top:8px; }
+  [hidden] { display:none !important; }
+  .bar { display:flex; gap:8px; margin-bottom:8px; }
+  .bar select { width:45%; } .bar input { flex:1; }
 </style>
 </head>
 <body>
@@ -78,6 +81,23 @@
     <div id="list"><div class="empty">أدخل رمز الدخول لعرض الطلبات.</div></div>
     <div class="small" id="updated"></div>
   </section>
+
+  <section class="card" id="audit" hidden>
+    <h2>سجل كل الطلبات (للمراجعة فقط)</h2>
+    <div class="bar">
+      <select id="aStatus">
+        <option value="">كل الحالات</option>
+        <option value="pending">قيد الانتظار</option>
+        <option value="processing">جاري التنفيذ</option>
+        <option value="awaiting_approval">قيد مراجعة الفريق</option>
+        <option value="done">تم</option>
+        <option value="failed">فشل</option>
+      </select>
+      <input id="aText" placeholder="بحث برقم المندوب أو اسم المرسل">
+    </div>
+    <div id="auditList"></div>
+    <div class="small" id="auditUpdated"></div>
+  </section>
 </main>
 
 <script>
@@ -96,7 +116,10 @@ const REASONS = {
     { value: "wrong_way",      label: "سير عكس" },
     { value: "no_permit",      label: "لا يوجد تصريح" },
     { value: "expired_permit", label: "تصريح منتهي" },
-    { value: "violations",     label: "مخالفات ركن أو صوت عالي للمكنة" }
+    { value: "violations",     label: "مخالفات ركن أو صوت عالي للمكنة" },
+    { value: "sitting_in_garden", label: "قاعد ف الجنينه" },
+    { value: "petrol_motorcycle", label: "موتسيكل بنزين" },
+    { value: "bad_behavior",   label: "سلوك سيء" }
   ],
   revoke: [
     { value: "permit_issued",  label: "تم استخراج التصريح أو تجديد التصريح" }
@@ -272,6 +295,47 @@ function render(rows) {
   });
 }
 
+// ---- audit view: only for "super" access codes (read-only, all partners)
+let auditRows = [];
+async function refreshAudit() {
+  const code = $("code").value.trim();
+  try {
+    const sup = code ? await rpc("is_super", { p_code: code }) : false;
+    if (sup !== true) { $("audit").hidden = true; return; }
+    auditRows = await rpc("all_requests", { p_code: code });
+    $("audit").hidden = false;
+    renderAudit();
+    $("auditUpdated").textContent = "آخر تحديث " + new Date().toLocaleTimeString("ar-EG");
+  } catch { /* keep the last view */ }
+}
+function renderAudit() {
+  const box = $("auditList"); box.textContent = "";
+  const st = $("aStatus").value, q = $("aText").value.trim().toLowerCase();
+  const rows = (auditRows || []).filter(r => (!st || r.status === st) &&
+    (!q || r.rider_id.includes(q) || (r.partner_name || "").toLowerCase().includes(q)));
+  if (!rows.length) { const d = document.createElement("div"); d.className = "empty"; d.textContent = "لا توجد طلبات."; box.append(d); return; }
+  rows.forEach(r => {
+    const row = document.createElement("div"); row.className = "row";
+    const top = document.createElement("div"); top.className = "top";
+    const left = document.createElement("div");
+    const rid = document.createElement("span"); rid.className = "rider";
+    rid.textContent = r.rider_id + " · " + (ACTION_LABEL[r.action] || r.action) + (r.duration_days ? " · " + r.duration_days + " يوم" : "");
+    const meta = document.createElement("div"); meta.className = "meta";
+    meta.textContent = (r.partner_name || "—") + " · " + fmt(r.created_at) + (r.handled_by ? " · نفذه: " + r.handled_by : "") + (r.has_photo ? " · 📷 صورة مرفقة" : "");
+    left.append(rid, meta);
+    const badge = document.createElement("span");
+    badge.className = "badge " + r.status; badge.textContent = STATUS_LABEL[r.status] || r.status;
+    top.append(left, badge);
+    const reason = document.createElement("div"); reason.className = "reason";
+    reason.textContent = REASON_LABEL[r.reason] || r.reason || "";
+    row.append(top, reason);
+    if (r.result_message) { const res = document.createElement("div"); res.className = "result"; res.textContent = ar(r.result_message); row.append(res); }
+    box.append(row);
+  });
+}
+$("aStatus").addEventListener("change", renderAudit);
+$("aText").addEventListener("input", renderAudit);
+
 let timer = null;
 async function refresh() {
   const code = $("code").value.trim();
@@ -281,6 +345,7 @@ async function refresh() {
     render(Array.isArray(rows) ? rows : []);
     $("updated").textContent = "آخر تحديث " + new Date().toLocaleTimeString("ar-EG");
     if (CONFIG.REMEMBER_CODE) store.set("ra_code", code);
+    refreshAudit();
   } catch { $("updated").textContent = "تعذر التحديث. جاري إعادة المحاولة…"; }
 }
 function startTimer() {
